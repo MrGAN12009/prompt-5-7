@@ -8,7 +8,7 @@
 import chromadb
 from chromadb.config import Settings
 from openai import OpenAI
-from typing import List, Tuple
+from typing import List, Tuple, Optional, Dict, Any
 import os
 
 
@@ -180,7 +180,12 @@ class EmbeddingStore:
         
         print(f"✓ Добавлено {len(all_chunks)} чанков. Всего в базе: {self.collection.count()}")
     
-    def search(self, query: str, top_k: int = 3) -> List[Tuple[str, str, float]]:
+    def search(
+        self,
+        query: str,
+        top_k: int = 3,
+        where: Optional[Dict[str, Any]] = None
+    ) -> List[Tuple[str, str, float]]:
         """
         Выполняет семантический поиск по векторному хранилищу.
         
@@ -189,6 +194,9 @@ class EmbeddingStore:
         Args:
             query: Поисковый запрос пользователя
             top_k: Количество результатов для возврата
+            where: Опциональный фильтр метаданных ChromaDB (сужает область поиска).
+                Пример: {"source": "Python Основы"} - искать только среди чанков
+                указанного источника. Без фильтра ищется по всей базе.
             
         Returns:
             Список кортежей (текст_чанка, источник, расстояние)
@@ -204,9 +212,12 @@ class EmbeddingStore:
         query_embedding = query_embeddings[0]
         
         # Выполняем поиск в ChromaDB
+        # Если задан where, сначала отбираются чанки, подходящие под фильтр
+        # метаданных, и только среди них ищутся ближайшие по вектору
         results = self.collection.query(
             query_embeddings=[query_embedding],
-            n_results=min(top_k, self.collection.count())
+            n_results=min(top_k, self.collection.count()),
+            where=where
         )
         
         # Форматируем результаты
@@ -221,6 +232,28 @@ class EmbeddingStore:
                 formatted_results.append((chunk_text, source, distance))
         
         return formatted_results
+    
+    def get_sources(self) -> List[str]:
+        """
+        Возвращает список уникальных источников (метаданное source) из базы.
+        
+        Используется для вывода доступных фильтров метаданных пользователю.
+        
+        Returns:
+            Список имён источников в порядке их появления в хранилище
+        """
+        if self.collection.count() == 0:
+            return []
+        
+        data = self.collection.get(include=["metadatas"])
+        
+        sources = []
+        for metadata in data["metadatas"]:
+            source = metadata.get("source")
+            if source and source not in sources:
+                sources.append(source)
+        
+        return sources
     
     def clear_collection(self) -> None:
         """
