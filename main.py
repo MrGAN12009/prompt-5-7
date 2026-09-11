@@ -9,6 +9,8 @@
 """
 
 import os
+import time
+from typing import Optional, Dict, Any
 from dotenv import load_dotenv
 from embeddings import EmbeddingStore, get_sample_documents
 from rag import RAGAssistant
@@ -73,7 +75,30 @@ def initialize_system():
     return embedding_store, rag_assistant, cache
 
 
-def answer_question(query: str, rag_assistant: RAGAssistant, cache: ResponseCache) -> str:
+def format_elapsed(elapsed: float) -> str:
+    """
+    Форматирует время ответа с достаточной точностью.
+    
+    Быстрые ответы (кеш) длятся меньше миллисекунды, поэтому показываются
+    в миллисекундах; полный RAG-цикл - в секундах.
+    
+    Args:
+        elapsed: Затраченное время в секундах
+        
+    Returns:
+        Строка вида "4.32 мс" или "1.523 с"
+    """
+    if elapsed < 1.0:
+        return f"{elapsed * 1000:.2f} мс"
+    return f"{elapsed:.3f} с"
+
+
+def answer_question(
+    query: str,
+    rag_assistant: RAGAssistant,
+    cache: ResponseCache,
+    where: Optional[Dict[str, Any]] = None
+) -> str:
     """
     Отвечает на вопрос пользователя с использованием кеша и RAG.
     
@@ -87,7 +112,9 @@ def answer_question(query: str, rag_assistant: RAGAssistant, cache: ResponseCach
         query: Вопрос пользователя
         rag_assistant: Экземпляр RAG-ассистента
         cache: Экземпляр кеша
-        
+        where: Опциональный фильтр метаданных ChromaDB
+            (например, {"source": "Python Основы"})
+            
     Returns:
         Ответ на вопрос
     """
@@ -95,37 +122,57 @@ def answer_question(query: str, rag_assistant: RAGAssistant, cache: ResponseCach
     print(f"❓ ВОПРОС: {query}")
     print("=" * 70)
     
+    if where:
+        print(f"🔎 Фильтр метаданных: source = {where['source']}")
+    
+    # Замер времени ответа (от получения вопроса до выдачи ответа)
+    start_time = time.perf_counter()
+    
     # Шаг 1: Проверяем кеш
     print("\n[Шаг 1] Проверка кеша...")
     cached_answer = cache.get(query)
     
     if cached_answer:
         # Ответ найден в кеше - возвращаем его
+        elapsed = time.perf_counter() - start_time
         print("\n💾 Ответ из кеша:")
         print("-" * 70)
         print(cached_answer)
         print("-" * 70)
+        print(f"⏱ Время ответа: {format_elapsed(elapsed)} (из кеша)")
         return cached_answer
     
     # Шаг 2: Ответа нет в кеше - выполняем RAG
+    # top_k читается из переменной окружения TOP_K (по умолчанию 3)
+    try:
+        top_k = int(os.getenv("TOP_K", "3"))
+    except ValueError:
+        print(f"⚠ TOP_K='{os.getenv('TOP_K')}' не является числом - используется 3")
+        top_k = 3
+    top_k = max(1, top_k)
+    
     print("\n[Шаг 2] Выполнение RAG (поиск + генерация)...")
     
     try:
         answer, search_results = rag_assistant.generate_response(
             query=query,
-            top_k=3,
-            verbose=True
+            top_k=top_k,
+            verbose=True,
+            where=where
         )
         
         # Шаг 3: Сохраняем ответ в кеш
         print("\n[Шаг 3] Сохранение ответа в кеш...")
         cache.set(query, answer)
         
+        elapsed = time.perf_counter() - start_time
+        
         # Выводим финальный ответ
         print("\n💡 ОТВЕТ:")
         print("-" * 70)
         print(answer)
         print("-" * 70)
+        print(f"⏱ Время ответа: {format_elapsed(elapsed)} (полный RAG-цикл)")
         
         return answer
         
@@ -135,17 +182,28 @@ def answer_question(query: str, rag_assistant: RAGAssistant, cache: ResponseCach
         return error_msg
 
 
-def interactive_mode(rag_assistant: RAGAssistant, cache: ResponseCache):
+def interactive_mode(rag_assistant: RAGAssistant, cache: ResponseCache, source_filter: Optional[str] = None):
     """
     Интерактивный режим общения с ассистентом.
     
     Пользователь может задавать вопросы в цикле до тех пор,
     пока не введет команду выхода.
+    
+    Args:
+        rag_assistant: Экземпляр RAG-ассистента
+        cache: Экземпляр кеша
+        source_filter: Необязательный фильтр по источнику (метаданное source).
+            Отображается в приглашении ввода: Вы[Python Основы]:
     """
+    where = {"source": source_filter} if source_filter else None
+    filter_label = f"[{source_filter}]" if source_filter else ""
+    
     print("\n" + "=" * 70)
     print("💬 ИНТЕРАКТИВНЫЙ РЕЖИМ")
     print("=" * 70)
     print("\nВы можете задавать вопросы ассистенту.")
+    if where:
+        print(f"🔎 Поиск ограничен источником: {source_filter}")
     print("Для выхода введите: exit, quit, выход или q")
     print("\nДоступные команды:")
     print("  • cache - показать информацию о кеше")
@@ -156,7 +214,7 @@ def interactive_mode(rag_assistant: RAGAssistant, cache: ResponseCache):
     while True:
         try:
             # Получаем ввод от пользователя
-            user_input = input("\n👤 Вы: ").strip()
+            user_input = input(f"\n👤 Вы{filter_label}: ").strip()
             
             # Проверяем команды выхода
             if user_input.lower() in ['exit', 'quit', 'выход', 'q', '']:
@@ -181,7 +239,7 @@ def interactive_mode(rag_assistant: RAGAssistant, cache: ResponseCache):
                 continue
             
             # Обрабатываем вопрос пользователя
-            answer_question(user_input, rag_assistant, cache)
+            answer_question(user_input, rag_assistant, cache, where=where)
             
         except KeyboardInterrupt:
             print("\n\n👋 Прервано пользователем. До свидания!")
@@ -190,12 +248,19 @@ def interactive_mode(rag_assistant: RAGAssistant, cache: ResponseCache):
             print(f"\n❌ Ошибка: {str(e)}")
 
 
-def demo_mode(rag_assistant: RAGAssistant, cache: ResponseCache):
+def demo_mode(rag_assistant: RAGAssistant, cache: ResponseCache, source_filter: Optional[str] = None):
     """
     Демонстрационный режим с заранее заготовленными вопросами.
     
     Показывает работу системы на примерах, включая использование кеша.
+    
+    Args:
+        rag_assistant: Экземпляр RAG-ассистента
+        cache: Экземпляр кеша
+        source_filter: Необязательный фильтр по источнику (метаданное source)
     """
+    where = {"source": source_filter} if source_filter else None
+    
     print("\n" + "=" * 70)
     print("🎬 ДЕМОНСТРАЦИОННЫЙ РЕЖИМ")
     print("=" * 70)
@@ -215,7 +280,7 @@ def demo_mode(rag_assistant: RAGAssistant, cache: ResponseCache):
         print(f"ВОПРОС {i} из {len(demo_questions)}")
         print(f"{'#' * 70}")
         
-        answer_question(question, rag_assistant, cache)
+        answer_question(question, rag_assistant, cache, where=where)
         
         # Пауза между вопросами (кроме последнего)
         if i < len(demo_questions):
@@ -224,6 +289,43 @@ def demo_mode(rag_assistant: RAGAssistant, cache: ResponseCache):
     print("\n\n" + "=" * 70)
     print("✅ ДЕМОНСТРАЦИЯ ЗАВЕРШЕНА")
     print("=" * 70)
+
+
+def ask_source_filter(embedding_store) -> Optional[str]:
+    """
+    Спрашивает у пользователя фильтр по источнику (метаданное source).
+    
+    Показывает доступные источники из базы знаний. Фильтр применяется,
+    только если введено точное имя одного из существующих источников.
+    
+    Args:
+        embedding_store: Экземпляр EmbeddingStore для чтения источников
+        
+    Returns:
+        Имя источника или None, если фильтр не задан
+    """
+    available = embedding_store.get_sources()
+    
+    print("\nДоступные источники метаданных (source):")
+    if available:
+        for i, source in enumerate(available, 1):
+            print(f"  {i}. {source}")
+    else:
+        print("  (в базе нет источников)")
+    print()
+    
+    raw = input("Фильтр по источнику (Enter - без фильтра): ").strip()
+    
+    if not raw:
+        print("✓ Поиск без фильтра - по всей базе знаний")
+        return None
+    
+    if raw in available:
+        print(f"✓ Фильтр включен: source = {raw}")
+        return raw
+    
+    print(f"⚠ Источник '{raw}' не найден в базе - работаем без фильтра")
+    return None
 
 
 def main():
@@ -244,16 +346,19 @@ def main():
         
         mode = input("Выберите режим (1 или 2, по умолчанию 1): ").strip()
         
+        # Фильтр метаданных: сужает область поиска выбранным источником
+        source_filter = ask_source_filter(embedding_store)
+        
         if mode == '2':
-            demo_mode(rag_assistant, cache)
+            demo_mode(rag_assistant, cache, source_filter)
             
             # Предложить перейти в интерактивный режим
             print("\n" + "=" * 70)
             continue_interactive = input("\nПерейти в интерактивный режим? (y/n): ").strip().lower()
             if continue_interactive in ['y', 'yes', 'д', 'да', '']:
-                interactive_mode(rag_assistant, cache)
+                interactive_mode(rag_assistant, cache, source_filter)
         else:
-            interactive_mode(rag_assistant, cache)
+            interactive_mode(rag_assistant, cache, source_filter)
         
     except Exception as e:
         print(f"\n❌ Критическая ошибка: {str(e)}")
