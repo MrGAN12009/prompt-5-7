@@ -5,7 +5,7 @@ RAG объединяет поиск релевантной информации 
 для создания более точных и информативных ответов на вопросы пользователя.
 """
 
-from typing import List, Tuple, Optional
+from typing import List, Tuple, Optional, Dict, Any
 from openai import OpenAI
 import os
 
@@ -103,7 +103,8 @@ class RAGAssistant:
         self, 
         query: str, 
         top_k: int = 3,
-        verbose: bool = True
+        verbose: bool = True,
+        where: Optional[Dict[str, Any]] = None
     ) -> Tuple[str, List[Tuple[str, str, float]]]:
         """
         Генерирует ответ на запрос пользователя используя RAG.
@@ -118,6 +119,9 @@ class RAGAssistant:
             query: Запрос пользователя
             top_k: Количество документов для поиска
             verbose: Выводить ли детальную информацию о процессе
+            where: Опциональный фильтр метаданных ChromaDB
+                (например, {"source": "Python Основы"} - искать
+                только среди чанков указанного источника)
             
         Returns:
             Кортеж (ответ_llm, список_найденных_документов)
@@ -126,7 +130,7 @@ class RAGAssistant:
         if verbose:
             print(f"\n🔍 Поиск релевантных документов (top_k={top_k})...")
         
-        search_results = self.embedding_store.search(query, top_k=top_k)
+        search_results = self.embedding_store.search(query, top_k=top_k, where=where)
         
         if verbose and search_results:
             print(f"\n📚 Найдено {len(search_results)} релевантных фрагментов:")
